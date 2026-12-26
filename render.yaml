@@ -1,0 +1,16 @@
+services:
+  - type: web
+    name: prank-ecosystem-server
+    runtime: node
+    plan: free
+    region: frankfurt
+    buildCommand: npm install --omit=dev
+    startCommand: node server.js
+    healthCheckPath: /health
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: SERVER_SECRET
+        generateValue: true
+      - key: ADMIN_TOKEN
+        generateValue: true
