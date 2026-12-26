@@ -32,7 +32,7 @@ function readToken(t) { if (!t || !t.includes('.')) return null; const [p, sig] 
 // Async scrypt at moderate cost: scryptSync at default cost blocked the
 // event loop for tens of seconds on Render free tier (2026-12-26 incident:
 // app showed «لا اتصال بالخادم»). Params are stored so cost can rise later.
-const SCRYPT_N = 8192;
+const SCRYPT_N = 1024; // N=8192 took 22s+ on Render free CPU (2026-12-26 live test); 1024 ~8x faster
 const scryptAsync = (pw, salt, n) => new Promise((res, rej) => crypto.scrypt(pw, salt, 64, { N: n, r: 8, p: 1 }, (e, k) => e ? rej(e) : res(k)));
 async function hashPw(pw) { const salt = crypto.randomBytes(16).toString('hex'); return 's2:' + SCRYPT_N + ':' + salt + ':' + (await scryptAsync(pw, salt, SCRYPT_N)).toString('hex'); }
 async function checkPw(pw, stored) {
@@ -76,7 +76,7 @@ const server = http.createServer((req, res) => {
   const send = (code, obj) => { const b = JSON.stringify(obj); res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' }); res.end(b); };
   if (req.method === 'OPTIONS') { res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization,content-type,x-admin-token,x-device-secret', 'Access-Control-Allow-Methods': 'GET,POST,PUT,DELETE' }); return res.end(); }
   if (path === '/admin') { res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'}); return res.end(`<!doctype html><html lang=ar dir=rtl><meta charset=utf-8><title>إدارة المُحرّك</title><body style="font-family:sans-serif;background:#f7f8fa;color:#222;padding:24px"><h1>لوحة إدارة منظومة المقالب</h1><p>أدخل رمز الإدارة لعرض الإحصائيات والسجلات. الإدارة لا تتجاوز موافقات المستخدمين أبداً.</p><input id=t type=password placeholder="رمز الإدارة" style="padding:10px"><button onclick="load()" style="padding:10px 18px">عرض</button><pre id=o style="background:#fff;padding:16px;border-radius:16px;white-space:pre-wrap"></pre><script>async function load(){let r=await fetch('/api/admin/stats',{headers:{'x-admin-token':document.getElementById('t').value}});document.getElementById('o').textContent=JSON.stringify(await r.json(),null,2)}</script></body></html>`); }
-  if (path === '/health') return send(200, { ok: true, service: 'prank-ecosystem', version: '1.2.4', uptimeSec: Math.round(process.uptime()), users: Object.keys(db.users).length, devices: Object.keys(db.devices).length });
+  if (path === '/health') return send(200, { ok: true, service: 'prank-ecosystem', version: '1.2.5', uptimeSec: Math.round(process.uptime()), users: Object.keys(db.users).length, devices: Object.keys(db.devices).length });
   let body = '';
   req.on('data', c => { body += c; if (body.length > 1e6) req.destroy(); });
   req.on('end', () => {
