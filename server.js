@@ -29,8 +29,20 @@ function emit(key, event, data) { const s = subs.get(key); if (!s) return; const
 // auth tokens: base64url(payload).hmac
 function makeToken(sub, kind) { const p = Buffer.from(JSON.stringify({ sub, kind, exp: now() + 30 * 864e5 })).toString('base64url'); return p + '.' + hmac(p); }
 function readToken(t) { if (!t || !t.includes('.')) return null; const [p, sig] = t.split('.'); if (hmac(p) !== sig) return null; try { const o = JSON.parse(Buffer.from(p, 'base64url')); return o.exp > now() ? o : null; } catch (_) { return null; } }
-function hashPw(pw) { const salt = crypto.randomBytes(16).toString('hex'); return salt + ':' + crypto.scryptSync(pw, salt, 64).toString('hex'); }
-function checkPw(pw, stored) { const [salt, h] = stored.split(':'); return crypto.timingSafeEqual(Buffer.from(h, 'hex'), crypto.scryptSync(pw, salt, 64)); }
+// Async scrypt at moderate cost: scryptSync at default cost blocked the
+// event loop for tens of seconds on Render free tier (2026-12-26 incident:
+// app showed «لا اتصال بالخادم»). Params are stored so cost can rise later.
+const SCRYPT_N = 8192;
+const scryptAsync = (pw, salt, n) => new Promise((res, rej) => crypto.scrypt(pw, salt, 64, { N: n, r: 8, p: 1 }, (e, k) => e ? rej(e) : res(k)));
+async function hashPw(pw) { const salt = crypto.randomBytes(16).toString('hex'); return 's2:' + SCRYPT_N + ':' + salt + ':' + (await scryptAsync(pw, salt, SCRYPT_N)).toString('hex'); }
+async function checkPw(pw, stored) {
+  try {
+    const parts = String(stored).split(':');
+    const [n, salt, h] = parts[0] === 's2' ? [+parts[1], parts[2], parts[3]] : [16384, parts[0], parts[1]];
+    const k = await scryptAsync(pw, salt, n);
+    return crypto.timingSafeEqual(Buffer.from(h, 'hex'), k);
+  } catch (_) { return false; }
+}
 
 // pairing attempt rate limit: key -> [timestamps]
 const pairFails = new Map();
@@ -64,7 +76,7 @@ const server = http.createServer((req, res) => {
   const send = (code, obj) => { const b = JSON.stringify(obj); res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' }); res.end(b); };
   if (req.method === 'OPTIONS') { res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization,content-type,x-admin-token,x-device-secret', 'Access-Control-Allow-Methods': 'GET,POST,PUT,DELETE' }); return res.end(); }
   if (path === '/admin') { res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'}); return res.end(`<!doctype html><html lang=ar dir=rtl><meta charset=utf-8><title>إدارة المُحرّك</title><body style="font-family:sans-serif;background:#f7f8fa;color:#222;padding:24px"><h1>لوحة إدارة منظومة المقالب</h1><p>أدخل رمز الإدارة لعرض الإحصائيات والسجلات. الإدارة لا تتجاوز موافقات المستخدمين أبداً.</p><input id=t type=password placeholder="رمز الإدارة" style="padding:10px"><button onclick="load()" style="padding:10px 18px">عرض</button><pre id=o style="background:#fff;padding:16px;border-radius:16px;white-space:pre-wrap"></pre><script>async function load(){let r=await fetch('/api/admin/stats',{headers:{'x-admin-token':document.getElementById('t').value}});document.getElementById('o').textContent=JSON.stringify(await r.json(),null,2)}</script></body></html>`); }
-  if (path === '/health') return send(200, { ok: true, service: 'prank-ecosystem', users: Object.keys(db.users).length, devices: Object.keys(db.devices).length });
+  if (path === '/health') return send(200, { ok: true, service: 'prank-ecosystem', version: '1.2.3', uptimeSec: Math.round(process.uptime()), users: Object.keys(db.users).length, devices: Object.keys(db.devices).length });
   let body = '';
   req.on('data', c => { body += c; if (body.length > 1e6) req.destroy(); });
   req.on('end', () => {
@@ -73,20 +85,20 @@ const server = http.createServer((req, res) => {
     const user = auth && auth.kind === 'user' ? db.users[auth.sub] : null;
     const seg = path.split('/').filter(Boolean); // api,...
     const deviceAuth = dId => { const d = db.devices[dId]; return d && req.headers['x-device-secret'] && crypto.timingSafeEqual(Buffer.from(codeHash(req.headers['x-device-secret'])), Buffer.from(d.secretHash)) ? d : null; };
-    try { route(); } catch (e) { console.error(e); send(500, { error: 'server_error' }); }
-    function route() {
+    route().catch(e => { console.error(e); if (!res.headersSent) send(500, { error: 'server_error' }); });
+    async function route() {
       // ---- auth
       if (path === '/api/auth/register' && req.method === 'POST') {
         const { username, email, password } = b;
         if (!username || !email || !password || password.length < 6) return send(400, { error: 'invalid_input' });
         if (Object.values(db.users).some(u => u.email === email.toLowerCase())) return send(409, { error: 'email_taken' });
-        const u = { userId: id('usr'), username: String(username).slice(0, 40), email: email.toLowerCase(), passwordHash: hashPw(password), createdAt: now() };
+        const u = { userId: id('usr'), username: String(username).slice(0, 40), email: email.toLowerCase(), passwordHash: await hashPw(password), createdAt: now() };
         db.users[u.userId] = u; save();
         return send(201, { token: makeToken(u.userId, 'user'), user: { userId: u.userId, username: u.username, email: u.email } });
       }
       if (path === '/api/auth/login' && req.method === 'POST') {
         const u = Object.values(db.users).find(x => x.email === String(b.email || '').toLowerCase());
-        if (!u || !checkPw(String(b.password || ''), u.passwordHash)) return send(401, { error: 'bad_credentials' });
+        if (!u || !(await checkPw(String(b.password || ''), u.passwordHash))) return send(401, { error: 'bad_credentials' });
         return send(200, { token: makeToken(u.userId, 'user'), user: { userId: u.userId, username: u.username, email: u.email } });
       }
       if (path === '/api/auth/forgot' && req.method === 'POST') return send(200, { ok: true, note: 'reset email arrives in stage 5' });
