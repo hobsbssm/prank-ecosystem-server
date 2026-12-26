@@ -8,7 +8,7 @@ const PORT = process.env.PORT || 3000;
 const SECRET = process.env.SERVER_SECRET || crypto.randomBytes(32).toString('hex');
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || '';
 const DATA_FILE = process.env.DATA_FILE || '';
-const CODE_TTL_MS = +(process.env.CODE_TTL_MS || 10 * 60 * 1000);
+const CODE_TTL_MS = +(process.env.CODE_TTL_MS || 30 * 60 * 1000);
 const TASK_TTL_MS = +(process.env.TASK_TTL_MS || 5 * 60 * 1000);
 const ONLINE_MS = 90 * 1000;
 const PRANK_TYPES = ['freeze', 'black', 'alarm', 'sounds', 'control'];
@@ -76,7 +76,7 @@ const server = http.createServer((req, res) => {
   const send = (code, obj) => { const b = JSON.stringify(obj); res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' }); res.end(b); };
   if (req.method === 'OPTIONS') { res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization,content-type,x-admin-token,x-device-secret', 'Access-Control-Allow-Methods': 'GET,POST,PUT,DELETE' }); return res.end(); }
   if (path === '/admin') { res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'}); return res.end(`<!doctype html><html lang=ar dir=rtl><meta charset=utf-8><title>إدارة المُحرّك</title><body style="font-family:sans-serif;background:#f7f8fa;color:#222;padding:24px"><h1>لوحة إدارة منظومة المقالب</h1><p>أدخل رمز الإدارة لعرض الإحصائيات والسجلات. الإدارة لا تتجاوز موافقات المستخدمين أبداً.</p><input id=t type=password placeholder="رمز الإدارة" style="padding:10px"><button onclick="load()" style="padding:10px 18px">عرض</button><pre id=o style="background:#fff;padding:16px;border-radius:16px;white-space:pre-wrap"></pre><script>async function load(){let r=await fetch('/api/admin/stats',{headers:{'x-admin-token':document.getElementById('t').value}});document.getElementById('o').textContent=JSON.stringify(await r.json(),null,2)}</script></body></html>`); }
-  if (path === '/health') return send(200, { ok: true, service: 'prank-ecosystem', version: '1.2.3', uptimeSec: Math.round(process.uptime()), users: Object.keys(db.users).length, devices: Object.keys(db.devices).length });
+  if (path === '/health') return send(200, { ok: true, service: 'prank-ecosystem', version: '1.2.4', uptimeSec: Math.round(process.uptime()), users: Object.keys(db.users).length, devices: Object.keys(db.devices).length });
   let body = '';
   req.on('data', c => { body += c; if (body.length > 1e6) req.destroy(); });
   req.on('end', () => {
@@ -120,7 +120,7 @@ const server = http.createServer((req, res) => {
         }
         if (seg[3] === 'enabled' && req.method === 'PUT') { d.pranksEnabled = !!b.enabled; save(); return send(200, { pranksEnabled: d.pranksEnabled }); }
         if (seg[3] === 'pairing-code' && req.method === 'POST') {
-          for (const k in db.pairing) if (db.pairing[k].deviceId === d.deviceId && db.pairing[k].status === 'active') db.pairing[k].status = 'expired';
+          for (const k in db.pairing) if (db.pairing[k].deviceId === d.deviceId && db.pairing[k].status === 'active') db.pairing[k].status = 'superseded';
           let code; do { code = String(crypto.randomInt(0, 1000000)).padStart(6, '0'); } while (db.pairing[codeHash(code)] && db.pairing[codeHash(code)].status === 'active');
           db.pairing[codeHash(code)] = { deviceId: d.deviceId, expiresAt: now() + CODE_TTL_MS, status: 'active' };
           save(); return send(201, { code, expiresAt: now() + CODE_TTL_MS });
@@ -172,7 +172,7 @@ const server = http.createServer((req, res) => {
         if (rateLimited(key)) return send(429, { error: 'too_many_attempts' });
         expireStale();
         const p = db.pairing[codeHash(String(b.code || ''))];
-        if (!p || p.status !== 'active') { noteFail(key); return send(404, { error: p && p.status === 'used' ? 'code_used' : p ? 'code_expired' : 'code_invalid' }); }
+        if (!p || p.status !== 'active') { noteFail(key); return send(404, { error: p && p.status === 'used' ? 'code_used' : p && p.status === 'superseded' ? 'code_superseded' : p ? 'code_expired' : 'code_invalid' }); }
         p.status = 'used'; // single use, even before approval
         let c = Object.values(db.connections).find(x => x.controllerId === user.userId && x.targetDeviceId === p.deviceId && x.status !== 'removed');
         if (!c) { c = { connectionId: id('con'), controllerId: user.userId, targetDeviceId: p.deviceId, status: 'pending', requestedAt: now(), pairedAt: null, customName: '' }; db.connections[c.connectionId] = c; }
