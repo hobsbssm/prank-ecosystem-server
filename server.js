@@ -4,6 +4,7 @@
  * per-type permission, duration and global stop before any prank task.
  * REST + SSE. Persistence: JSON file if DATA_FILE set, else in-memory. */
 const http = require('http'), crypto = require('crypto'), fs = require('fs');
+const persistence = require('./persistence');
 const PORT = process.env.PORT || 3000;
 const SECRET = process.env.SERVER_SECRET || crypto.randomBytes(32).toString('hex');
 const ADMIN_TOKEN = process.env.ADMIN_TOKEN || '';
@@ -20,7 +21,8 @@ const codeHash = c => crypto.createHash('sha256').update(SECRET + ':' + c).diges
 let db = { users: {}, devices: {}, pairing: {}, permissions: {}, connections: {}, tasks: {}, history: [] };
 if (DATA_FILE && fs.existsSync(DATA_FILE)) { try { db = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')); } catch (e) { console.error('data load', e.message); } }
 let saveTimer = null;
-function save() { if (!DATA_FILE) return; clearTimeout(saveTimer); saveTimer = setTimeout(() => { try { fs.writeFileSync(DATA_FILE + '.tmp', JSON.stringify(db)); fs.renameSync(DATA_FILE + '.tmp', DATA_FILE); } catch (e) { console.error('save', e.message); } }, 200); }
+let backup = null;
+function save() { if (backup) backup.schedule(2000); if (!DATA_FILE) return; clearTimeout(saveTimer); saveTimer = setTimeout(() => { try { fs.writeFileSync(DATA_FILE + '.tmp', JSON.stringify(db)); fs.renameSync(DATA_FILE + '.tmp', DATA_FILE); } catch (e) { console.error('save', e.message); } }, 200); }
 
 // SSE subscribers: key "user:<id>" | "device:<id>" -> Set<res>
 const subs = new Map();
@@ -76,7 +78,7 @@ const server = http.createServer((req, res) => {
   const send = (code, obj) => { const b = JSON.stringify(obj); res.writeHead(code, { 'Content-Type': 'application/json; charset=utf-8', 'Access-Control-Allow-Origin': '*' }); res.end(b); };
   if (req.method === 'OPTIONS') { res.writeHead(204, { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization,content-type,x-admin-token,x-device-secret', 'Access-Control-Allow-Methods': 'GET,POST,PUT,DELETE' }); return res.end(); }
   if (path === '/admin') { res.writeHead(200,{'Content-Type':'text/html; charset=utf-8'}); return res.end(`<!doctype html><html lang=ar dir=rtl><meta charset=utf-8><title>إدارة المُحرّك</title><body style="font-family:sans-serif;background:#f7f8fa;color:#222;padding:24px"><h1>لوحة إدارة منظومة المقالب</h1><p>أدخل رمز الإدارة لعرض الإحصائيات والسجلات. الإدارة لا تتجاوز موافقات المستخدمين أبداً.</p><input id=t type=password placeholder="رمز الإدارة" style="padding:10px"><button onclick="load()" style="padding:10px 18px">عرض</button><pre id=o style="background:#fff;padding:16px;border-radius:16px;white-space:pre-wrap"></pre><script>async function load(){let r=await fetch('/api/admin/stats',{headers:{'x-admin-token':document.getElementById('t').value}});document.getElementById('o').textContent=JSON.stringify(await r.json(),null,2)}</script></body></html>`); }
-  if (path === '/health') return send(200, { ok: true, service: 'prank-ecosystem', version: '1.2.5', uptimeSec: Math.round(process.uptime()), users: Object.keys(db.users).length, devices: Object.keys(db.devices).length });
+  if (path === '/health') return send(200, { ok: true, service: 'prank-ecosystem', version: '1.2.8', persistence: persistence.getStatus(), uptimeSec: Math.round(process.uptime()), users: Object.keys(db.users).length, devices: Object.keys(db.devices).length });
   let body = '';
   req.on('data', c => { body += c; if (body.length > 1e6) req.destroy(); });
   req.on('end', () => {
@@ -215,5 +217,10 @@ const server = http.createServer((req, res) => {
     }
   });
 });
-if (require.main === module) server.listen(PORT, () => console.log('prank-ecosystem listening', PORT));
+if (require.main === module) (async () => {
+  const restored = await persistence.restore();
+  if (restored && restored.users) { db = Object.assign({ users:{},devices:{},pairing:{},permissions:{},connections:{},tasks:{},history:[] }, restored); }
+  backup = persistence.start(() => db, () => Object.keys(db.users).length === 0 && Object.keys(db.devices).length === 0);
+  server.listen(PORT, () => console.log('prank-ecosystem listening', PORT));
+})();
 module.exports = server;
